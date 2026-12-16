@@ -4,7 +4,7 @@ import { Hono } from "hono";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
-import sharp from "sharp";
+import sharp, { type OverlayOptions } from "sharp";
 import { Collections, getFirestore, initFirestore } from "../src/db/firestore.ts";
 import { photoPainterRoutes } from "../src/routes/photopainter.ts";
 import ui from "../src/routes/ui.tsx";
@@ -123,7 +123,7 @@ test("the owner's preview, selections and idempotent camera presses share a sing
   const rows = [...colors.keys()].map((hash): object => ({
     data: (): object => ({
       hash, width: 480, height: 800, storage_path: `gs://test/images/originals/${hash}`,
-      origin: "google_photos", blob_hash: hash, user_id: hash === "private" ? "another user" : undefined,
+      origin: "google_photos", status: "ready", blob_hash: hash, user_id: hash === "private" ? "another user" : undefined,
     }),
   }));
   const catalog = { get: async (): Promise<object> => ({ docs: rows }) };
@@ -194,7 +194,7 @@ test("the owner's preview, selections and idempotent camera presses share a sing
   assert.match(preview.headers.get("cache-control") ?? "", /no-store/);
   assert.ok(html.includes(`data:image/png;base64,${first.toString("base64")}`));
   assert.ok(!html.includes(password) && !html.includes("/thumbnails/private"));
-  assert.equal((html.match(/\/thumbnails\//g) ?? []).length, 3);
+  assert.equal((html.match(/src="\/photopainter\/thumbnails\//g) ?? []).length, 3);
   const press = now / 1000;
   const [next, retry] = await Promise.all([read(press), read(press)]);
   assert.notDeepEqual(next, first);
@@ -211,4 +211,74 @@ test("the owner's preview, selections and idempotent camera presses share a sing
   now += 1000;
   assert.deepEqual(await read(press), first);
   assert.equal(revision, 4);
+});
+
+test("gallery thumbnails keep the upright frame crop and recheck access even on cache hits", async (t): Promise<void> => {
+  Object.assign(process.env, {
+    GCP_PROJECT_ID: "photopainter-test", FIRESTORE_EMULATOR_HOST: "127.0.0.1:1", GCS_BUCKET_NAME: "test",
+    PHOTOPAINTER_CONFIG: JSON.stringify({ source: "library", password: randomBytes(32).toString("hex") }),
+    PHOTOPAINTER_USER_ID: "owner",
+  });
+  await initFirestore();
+  initStorage();
+  const id = "a".repeat(64);
+  const url = `/photopainter/thumbnails/${id}`;
+  const blob = { hash: id, width: 640, height: 800, storage_path: `gs://test/images/originals/${id}.jpeg` };
+  const source = { origin: "google_photos", status: "ready", blob_hash: id, user_id: "" };
+  let saved: Buffer | undefined;
+  t.mock.method(getFirestore(), "collection", (name: string): object => {
+    if (name === Collections.SOURCES) return {
+      where: (): object => ({ get: async (): Promise<object> => ({ docs: [{ data: (): object => source }] }) }),
+    };
+    if (name === Collections.BLOBS) return {
+      doc: (): object => ({ get: async (): Promise<object> => ({ exists: true, data: (): object => blob }) }),
+    };
+    assert.equal(name, Collections.PHOTOPAINTER_THUMBNAILS);
+    return { doc: (): object => ({
+      get: async (): Promise<object> => ({ exists: !!saved, get: (): Buffer | undefined => saved }),
+      set: async ({ jpeg }: { jpeg: Buffer }): Promise<void> => { saved = jpeg; },
+    }) };
+  });
+  // Only the center 480 columns should survive. A square intermediate loses both colored bands.
+  const band = (background: string, top: number, height: number): OverlayOptions => ({
+    input: { create: { width: 480, height, channels: 3, background } }, left: 80, top,
+  });
+  const original = await sharp({ create: { width: 640, height: 800, channels: 3, background: "green" } })
+    .composite([band("red", 0, 60), band("gray", 60, 680), band("blue", 740, 60)])
+    .withMetadata({ orientation: 3 }).jpeg().toBuffer();
+  const downloads = t.mock.method(File.prototype, "download", async function (this: File): Promise<Buffer[]> {
+    assert.equal(this.name, `images/originals/${id}.jpeg`);
+    return [original];
+  });
+  let user = "";
+  const app = new Hono<{ Variables: { userId: string } }>();
+  app.use("*", async (c, next): Promise<void> => {
+    c.set("userId", user);
+    await next();
+  });
+  app.route("/", ui);
+  assert.equal((await app.request(url)).status, 401);
+  user = "another user";
+  assert.equal((await app.request(url)).status, 403);
+  assert.equal(downloads.mock.callCount(), 0);
+
+  user = "owner";
+  const response = await app.request(url);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("cache-control") ?? "", /private/);
+  assert.equal(response.headers.get("content-type"), "image/jpeg");
+  const jpeg = Buffer.from(await response.arrayBuffer());
+  const { data, info } = await sharp(jpeg).raw().toBuffer({ resolveWithObject: true });
+  assert.deepEqual([info.width, info.height], [240, 400]);
+  const pixel = (x: number, y: number): number[] => {
+    const start = (info.width * y + x) * 3;
+    return [...data.subarray(start, start + 3)];
+  };
+  assert.ok(pixel(5, 10)[2] > 240);
+  assert.ok(pixel(235, 390)[0] > 240);
+  assert.ok(pixel(120, 200).every((value): boolean => Math.abs(value - 128) < 5));
+  assert.deepEqual(Buffer.from(await (await app.request(url)).arrayBuffer()), jpeg);
+  source.user_id = "another user";
+  assert.equal((await app.request(url)).status, 404);
+  assert.equal(downloads.mock.callCount(), 1);
 });

@@ -247,5 +247,5 @@ th {
   display: block;
   width: 100%;
   aspect-ratio: 3 / 5;
-  object-fit: cover;
+  object-fit: contain;
 }

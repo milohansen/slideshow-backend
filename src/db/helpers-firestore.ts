@@ -686,7 +686,10 @@ export async function deleteBlob(hash: string): Promise<void> {
   await sourceBatch.commit();
 
   // Delete the blob
-  await db.collection(Collections.BLOBS).doc(hash).delete();
+  const deletion = db.batch();
+  deletion.delete(db.collection(Collections.PHOTOPAINTER_THUMBNAILS).doc(hash));
+  deletion.delete(db.collection(Collections.BLOBS).doc(hash));
+  await deletion.commit();
 }
 
 /**

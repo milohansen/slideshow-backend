@@ -57,10 +57,15 @@ retains its separate daily UTC rotation.
 
 Set `PHOTOPAINTER_USER_ID` on the web service to the owner's Google account
 ID (the `user_id` of their Picker session, not an email). Only this signed-in
-account can open **PhotoPainter** at `/photopainter`. Pick a thumbnail or use
-**Next portrait** to change the feed. The preview is the PNG that Home
-Assistant will fetch, not a live view of the physical frame. A web selection
-does not upload anything and lasts until the next change or 6 AM.
+account can open **PhotoPainter** at `/photopainter`. The full-color gallery
+uses the same centered 3:5 crop as the frame. It generates 240 x 400 thumbnails
+from the originals on first use and caches them in `photopainter_thumbnails`
+in Firestore, separate from the square library thumbnails.
+
+Pick a thumbnail or use **Next portrait** to change the feed. The preview
+is the PNG that Home Assistant will fetch, not a live view of the physical
+frame. A web selection does not upload anything and lasts until the next
+change or 6 AM.
 
 In Home Assistant, **Resend** runs the existing daily automation's actions.
 **Next portrait** runs `script.hallway_photopainter_next`, a single-mode

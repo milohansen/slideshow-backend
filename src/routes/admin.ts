@@ -229,11 +229,11 @@ admin.delete("/images/delete-all", async (c) => {
   
   console.log("[Admin] WARNING: Deleting all images");
   
-  // Get all sources, blobs, and variants
-  const [sources, blobs, variants] = await Promise.all([
+  const [sources, blobs, variants, thumbnails] = await Promise.all([
     db.collection(Collections.SOURCES).get(),
     db.collection(Collections.BLOBS).get(),
     db.collection(Collections.DEVICE_VARIANTS).get(),
+    db.collection(Collections.PHOTOPAINTER_THUMBNAILS).select().get(),
   ]);
   
   console.log(`[Admin] Found ${sources.docs.length} sources, ${blobs.docs.length} blobs, ${variants.docs.length} variants`);
@@ -254,6 +254,7 @@ admin.delete("/images/delete-all", async (c) => {
     deleteBatch(sources.docs),
     deleteBatch(blobs.docs),
     deleteBatch(variants.docs),
+    deleteBatch(thumbnails.docs),
   ]);
   
   console.log("[Admin] All images deleted from Firestore");

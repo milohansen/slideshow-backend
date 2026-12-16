@@ -28,7 +28,7 @@ export const PhotoPainter: FC<PhotoPainterProps> = ({ gallery, slide }): JSX.Ele
           {gallery.map((photo, index): JSX.Element => (
             <button type="submit" name="selection" value={photo.id} disabled={photo.id === slide.id}
               aria-label={photo.id === slide.id ? "Selected portrait" : `Select portrait ${index + 1}`}>
-              <img src={`/thumbnails/${photo.id}`} alt="" loading="lazy" />
+              <img src={`/photopainter/thumbnails/${photo.id}`} alt="" loading="lazy" />
             </button>
           ))}
         </div>

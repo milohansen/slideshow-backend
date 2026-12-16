@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { Collections, getFirestore } from "../db/firestore.ts";
 import { countVariantsForBlob, getActivePickerSession, getAllDevices, getBlob, getDeviceVariantsForBlob, getSourcesForBlob } from "../db/helpers-firestore.ts";
 import { getUserId } from "../middleware/auth.ts";
-import { importedPhotos, librarySlide, PortraitUnavailable, portraits } from "../services/photopainter.ts";
+import { importedPhotos, librarySlide, PortraitUnavailable, portraits, portraitThumbnail } from "../services/photopainter.ts";
 import { frameControlsEnabled } from "./photopainter.ts";
 import { runJob } from "../services/jobs.ts";
 import { createReadStream } from "../services/storage.ts";
@@ -269,17 +269,29 @@ ui.get("/thumbnails/:imageId", async (c) => {
   });
 });
 
-ui.use("/photopainter", async (c, next): Promise<Response | void> => {
+ui.use("/photopainter/*", async (c, next): Promise<Response | void> => {
   if (!frameControlsEnabled()) return c.notFound();
   c.header("Cache-Control", "private, no-store");
   c.header("X-Frame-Options", "DENY");
   const user = getUserId(c);
   if (!user) {
+    if (c.req.path !== "/photopainter") return c.text("Not authenticated.", 401);
     const origin = process.env.REDIRECT_URI ? new URL(process.env.REDIRECT_URI).origin : "";
     return c.redirect(`${origin}/auth/google?returnTo=photopainter`);
   }
   if (user !== process.env.PHOTOPAINTER_USER_ID) return c.text("This account cannot control the hallway frame.", 403);
   await next();
+});
+
+ui.get("/photopainter/thumbnails/:id", async (c): Promise<Response> => {
+  try {
+    const jpeg = await portraitThumbnail(c.req.param("id"));
+    if (!jpeg) return c.notFound();
+    return c.body(new Uint8Array(jpeg), 200, { "Content-Type": "image/jpeg" });
+  } catch (error) {
+    console.error("PhotoPainter thumbnail failed:", error);
+    return c.text("Unable to load this portrait thumbnail.", 502);
+  }
 });
 
 ui.get("/photopainter", async (c): Promise<Response> => {

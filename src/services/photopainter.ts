@@ -2,20 +2,20 @@ import { status } from "@grpc/grpc-js";
 import { aitjcizeSpectra6Palette, ditherImage, replaceColors, type CanvasLike } from "epdoptimize";
 import sharp, { type Sharp } from "sharp";
 import { Collections, getFirestore } from "../db/firestore.ts";
-import { getSourcesByStatus, listBlobs } from "../db/helpers-firestore.ts";
+import { getBlob, getSourcesByStatus, getSourcesForBlob, listBlobs } from "../db/helpers-firestore.ts";
+import type { Blob, Source } from "../db/types.ts";
 import type { Photo } from "./ambient.ts";
 import { parseGCSUri, readFile } from "./storage.ts";
 
 const width = 480;
 const height = 800;
 
-export async function importedPhotos(): Promise<Photo[]> {
-  const [sources, blobs] = await Promise.all([getSourcesByStatus("ready"), listBlobs()]);
-  // Picker imports in this shared library have no user_id. Never include account-specific sources.
-  const imported = new Set(sources
-    .filter((source): boolean => source.origin === "google_photos" && !source.user_id)
-    .map((source): string | undefined => source.blob_hash));
-  return blobs.filter((blob): boolean => imported.has(blob.hash)).map((blob): Photo => ({
+function sharedImport(source: Source): boolean {
+  return source.status === "ready" && source.origin === "google_photos" && !source.user_id;
+}
+
+function originalPhoto(blob: Blob): Photo {
+  return {
     id: blob.hash,
     width: blob.width,
     height: blob.height,
@@ -26,13 +26,23 @@ export async function importedPhotos(): Promise<Photo[]> {
       }
       return readFile(gcs.path);
     },
-  }));
+  };
+}
+
+export async function importedPhotos(): Promise<Photo[]> {
+  const [sources, blobs] = await Promise.all([getSourcesByStatus("ready"), listBlobs()]);
+  const imported = new Set(sources.filter(sharedImport).map((source): string | undefined => source.blob_hash));
+  return blobs.filter((blob): boolean => imported.has(blob.hash)).map(originalPhoto);
+}
+
+function isPortrait(photo: Pick<Photo, "width" | "height">): boolean {
+  return photo.width > 0 && photo.height > photo.width;
 }
 
 export function portraits(photos: readonly Photo[]): Photo[] {
   const unique = new Map(photos.map((photo): [string, Photo] => [photo.id, photo]));
   return [...unique.values()]
-    .filter((photo): boolean => photo.width > 0 && photo.height > photo.width)
+    .filter(isPortrait)
     .sort((a, b): number => a.id.localeCompare(b.id));
 }
 
@@ -58,9 +68,43 @@ export async function renderSlide(photos: readonly Photo[], day: number): Promis
   return renderPortrait(portrait.image);
 }
 
+function frameCrop(portrait: Sharp, scale: number): Sharp {
+  return portrait.resize(width * scale, height * scale, { fit: "cover", position: "centre" })
+    .flatten({ background: "white" }).toColourspace("srgb");
+}
+
+// Limit full-resolution downloads and decodes when a gallery opens on a cold cache.
+const thumbnailQueue: (() => void)[] = [];
+let activeThumbnails = 0;
+
+export async function portraitThumbnail(id: string): Promise<Buffer | null> {
+  if (!/^[a-f0-9]{64}$/.test(id)) return null;
+  const ref = getFirestore().collection(Collections.PHOTOPAINTER_THUMBNAILS).doc(id);
+  const [blob, sources, cached] = await Promise.all([getBlob(id), getSourcesForBlob(id), ref.get()]);
+  if (!blob || !isPortrait(blob) || !sources.some(sharedImport)) return null;
+  if (cached.exists) {
+    const jpeg: unknown = cached.get("jpeg");
+    if (!Buffer.isBuffer(jpeg)) throw new Error("Invalid PhotoPainter thumbnail");
+    return jpeg;
+  }
+
+  if (activeThumbnails < 2) activeThumbnails++;
+  else await new Promise<void>((resume): void => { thumbnailQueue.push(resume); });
+  try {
+    const portrait = await loadPortrait(originalPhoto(blob));
+    if (!portrait) return null;
+    const jpeg = await frameCrop(portrait.image, 0.5).jpeg({ quality: 85 }).toBuffer();
+    await ref.set({ jpeg });
+    return jpeg;
+  } finally {
+    const resume = thumbnailQueue.shift();
+    if (resume) resume();
+    else activeThumbnails--;
+  }
+}
+
 async function renderPortrait(portrait: Sharp): Promise<Buffer> {
-  const rgba = await portrait.resize(width, height, { fit: "cover", position: "centre" })
-    .flatten({ background: "white" }).toColourspace("srgb").ensureAlpha().raw().toBuffer();
+  const rgba = await frameCrop(portrait, 1).ensureAlpha().raw().toBuffer();
 
   // EPD Optimize only needs whole-frame RGBA reads and writes, not a browser canvas.
   const pixels = new Uint8ClampedArray(rgba);
