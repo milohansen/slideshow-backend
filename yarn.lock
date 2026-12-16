@@ -1269,6 +1269,15 @@ __metadata:
   languageName: node
   linkType: hard
 
+"epdoptimize@npm:1.4.2":
+  version: 1.4.2
+  resolution: "epdoptimize@npm:1.4.2"
+  dependencies:
+    rgbquant: "github:alexharris/RgbQuant.js"
+  checksum: 10c0/5ee226addcc8e52b0ccb0e93ffc805a85f40298fd2365b21c0e4c0d5fdd13f66742bbf0bc98039d26639a335ae5169c82410c3e43b834906aac5dbad7fb7ca00
+  languageName: node
+  linkType: hard
+
 "err-code@npm:^2.0.2":
   version: 2.0.3
   resolution: "err-code@npm:2.0.3"
@@ -2393,6 +2402,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"rgbquant@github:alexharris/RgbQuant.js":
+  version: 1.1.2
+  resolution: "rgbquant@https://github.com/alexharris/RgbQuant.js.git#commit=aea71c78f0c850de91af8e2982ac3306fc3c47e2"
+  checksum: 10c0/352e720d2e92b279b05506ecafb723216d1f8a4e6a732e1adace2bb06f3aa42df247a846f6ae6e1ab29e7d9b2b83971004ed9f5ee7d36027c2f156eaa4020eb7
+  languageName: node
+  linkType: hard
+
 "rimraf@npm:^5.0.1":
   version: 5.0.10
   resolution: "rimraf@npm:5.0.10"
@@ -2555,6 +2571,7 @@ __metadata:
     "@std/path": "jsr:@std/path@^1.1.4"
     "@types/node": "npm:^24.0.0"
     arctic: "npm:^3.7.0"
+    epdoptimize: "npm:1.4.2"
     hono: "npm:^4.11.3"
     mime: "npm:^4.1.0"
     sharp: "npm:^0.34.5"

@@ -16,6 +16,64 @@ A containerized backend service to ingest, process, and serve photos to ESPHome 
 - 🐳 **Docker Ready** - Containerized for easy deployment
 - ☁️ **Cloud Run Ready** - Optimized for Google Cloud Run deployment
 
+## PhotoPainter with Home Assistant
+
+`GET /api/photopainter/daily.png` serves a private 480 x 800 PNG for a
+portrait-mounted six-color frame. A portrait fills the screen. Two landscape
+photos share the screen, one above the other, when available.
+
+The backend uses [EPD Optimize](https://paperlesspaper.github.io/epdoptimize/)
+with the aitjcize Spectra 6 palette and converts the result to the panel's
+six ink colors. Each server instance caches the result until midnight UTC.
+Home Assistant decides when to refresh the frame.
+
+### Choose the photo source
+
+Use Node.js 24 and a signed-in `gcloud` CLI in a private terminal. First
+create a Secret Manager secret named `photopainter` and grant the Cloud Run
+service account Secret Accessor on that secret.
+
+To rotate photos already imported through Google Photos Picker, run:
+
+```bash
+node scripts/pair-photopainter.ts --library PROJECT_ID
+```
+
+This uses ready, shared Google Photos imports only. It excludes direct uploads
+and user-specific sources. Import new photos through Picker to add them to
+the rotation. Changes to a Google Photos album do not sync automatically.
+
+For live albums instead, the project needs Google Photos Partner Program
+approval for the [Ambient API](https://developers.google.com/photos/ambient/guides/get-started).
+Enabling the API alone is not enough. Keep the TV and Limited Input Devices
+OAuth client JSON outside the repository. Run the following command and follow
+the prompts to authorize the frame and choose albums:
+
+```bash
+node scripts/pair-photopainter.ts /path/to/tv-client.json PROJECT_ID
+```
+
+Each successful setup creates a new secret version and prints a new camera
+password. Save it privately. Bind that version to the web service with
+`--update-secrets=PHOTOPAINTER_CONFIG=photopainter:VERSION` when deploying to
+Cloud Run. Without this setting, the route is disabled. If you change versions,
+update the camera password too.
+
+### Schedule the display
+
+1. In Home Assistant, add **Generic Camera** with the still image URL
+   `https://YOUR_SERVICE_HOST/api/photopainter/daily.png`. Use Basic
+   authentication, username `photopainter`, and the generated password.
+   Leave the stream empty and SSL verification on. Turn **Limit refetch to
+   URL change** off so the same URL can serve a new photo each day.
+2. Create a **Single** automation with a daily **Time** trigger at **06:00**
+   local time. Add **OpenDisplay: Upload image** and select the frame. Use
+   the camera still as the image (`media-source://camera/camera.YOUR_ENTITY`,
+   `image/png`). Keep the password in the camera settings, not the automation.
+3. For the portrait mounting, use **90 degrees clockwise**, **Contain** and
+   **Full** refresh. Set dithering to **None** and tone compression to **0%**
+   so the panel receives the colors prepared by the backend.
+
 ## Stack
 
 - **Runtime:** Deno 2.x

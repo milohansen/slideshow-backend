@@ -30,6 +30,7 @@
     "@std/msgpack": "jsr:^1.0.3",
     "@std/path": "jsr:@std/path@^1.1.4",
     "arctic": "^3.7.0",
+    "epdoptimize": "1.4.2",
     "hono": "^4.11.3",
     "mime": "^4.1.0",
     "sharp": "^0.34.5"
