@@ -15,7 +15,8 @@ export type FrameConfig = { readonly password: string } & (
 
 export type Photo = {
   readonly id: string;
-  readonly landscape: boolean;
+  readonly width: number;
+  readonly height: number;
   readonly load: () => Promise<Uint8Array>;
 };
 
@@ -55,7 +56,8 @@ function parsePhoto(item: unknown): Photo | null {
   const { baseUrl } = mediaFile;
   return {
     id,
-    landscape: size.width > size.height,
+    width: size.width,
+    height: size.height,
     load: async (): Promise<Uint8Array> => {
       const response = await fetch(`${baseUrl}=w960-h1600`, { signal: AbortSignal.timeout(8000) });
       if (!response.ok) throw new Error(`Ambient photo download returned HTTP ${response.status}`);

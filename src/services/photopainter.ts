@@ -1,5 +1,5 @@
 import { aitjcizeSpectra6Palette, ditherImage, replaceColors, type CanvasLike } from "epdoptimize";
-import sharp from "sharp";
+import sharp, { type Sharp } from "sharp";
 import { getSourcesByStatus, listBlobs } from "../db/helpers-firestore.ts";
 import type { Photo } from "./ambient.ts";
 import { parseGCSUri, readFile } from "./storage.ts";
@@ -15,7 +15,8 @@ export async function importedPhotos(): Promise<Photo[]> {
     .map((source): string | undefined => source.blob_hash));
   return blobs.filter((blob): boolean => imported.has(blob.hash)).map((blob): Photo => ({
     id: blob.hash,
-    landscape: blob.width > blob.height,
+    width: blob.width,
+    height: blob.height,
     load: async (): Promise<Uint8Array> => {
       const gcs = parseGCSUri(blob.storage_path);
       if (!gcs || gcs.bucket !== process.env.GCS_BUCKET_NAME || !gcs.path.startsWith("images/originals/")) {
@@ -26,42 +27,29 @@ export async function importedPhotos(): Promise<Photo[]> {
   }));
 }
 
-export function chooseSlide(photos: readonly Photo[], day: number): Photo[] {
+async function choosePortrait(photos: readonly Photo[], day: number): Promise<Sharp> {
   const unique = new Map(photos.map((photo): [string, Photo] => [photo.id, photo]));
-  const ordered = [...unique.values()].sort((a, b): number => a.id.localeCompare(b.id));
-  if (!ordered.length) throw new Error("No photos available for PhotoPainter");
+  const portraits = [...unique.values()]
+    .filter((photo): boolean => photo.width > 0 && photo.height > photo.width)
+    .sort((a, b): number => a.id.localeCompare(b.id));
 
-  const slides: Photo[][] = [];
-  let pending: Photo[] | undefined;
-  let firstLandscape: Photo | undefined;
-  for (const photo of ordered) {
-    if (!photo.landscape) {
-      slides.push([photo]);
-    } else if (pending) {
-      pending.push(photo);
-      pending = undefined;
-    } else {
-      firstLandscape ??= photo;
-      pending = [photo];
-      slides.push(pending);
-    }
+  // Stored dimensions can precede EXIF rotation. Check the upright image before cropping.
+  for (let offset = 0; offset < portraits.length; offset++) {
+    const photo = portraits[(day + offset) % portraits.length];
+    const image = sharp(await photo.load());
+    const { autoOrient } = await image.metadata();
+    if (autoOrient.height > autoOrient.width) return image.autoOrient();
   }
-  if (pending && firstLandscape && pending[0] !== firstLandscape) pending.push(firstLandscape);
-  return slides[day % slides.length];
+  throw new Error("No portrait photos available for PhotoPainter");
 }
 
-export async function renderSlide(photos: readonly Photo[]): Promise<Buffer> {
-  if (photos.length !== 1 && photos.length !== 2) throw new Error("Expected one or two PhotoPainter images");
-  const tileHeight = height / photos.length;
-  const tiles = await Promise.all(photos.map(async (photo): Promise<Buffer> => {
-    const fit = photos.length === 1 && photo.landscape ? "contain" : "cover";
-    return sharp(await photo.load()).autoOrient()
-      .resize(width, tileHeight, { fit, position: "centre", background: "white" })
-      .flatten({ background: "white" }).toColourspace("srgb").ensureAlpha().raw().toBuffer();
-  }));
+export async function renderSlide(photos: readonly Photo[], day: number): Promise<Buffer> {
+  const portrait = await choosePortrait(photos, day);
+  const rgba = await portrait.resize(width, height, { fit: "cover", position: "centre" })
+    .flatten({ background: "white" }).toColourspace("srgb").ensureAlpha().raw().toBuffer();
 
   // EPD Optimize only needs whole-frame RGBA reads and writes, not a browser canvas.
-  const pixels = new Uint8ClampedArray(Buffer.concat(tiles));
+  const pixels = new Uint8ClampedArray(rgba);
   const frame = { width, height, data: pixels };
   const context = {
     getImageData: (): typeof frame => frame,

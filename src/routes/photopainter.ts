@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
 import { basicAuth } from "hono/basic-auth";
 import { ambientPhotos, type FrameConfig } from "../services/ambient.ts";
-import { chooseSlide, importedPhotos, renderSlide } from "../services/photopainter.ts";
+import { importedPhotos, renderSlide } from "../services/photopainter.ts";
 
 function parseConfig(value: string): FrameConfig {
   const config: unknown = JSON.parse(value);
@@ -31,7 +31,7 @@ export function photoPainterRoutes(value: string | undefined): Hono {
     const day = Math.floor(Date.now() / 86400000);
     if (cached?.day !== day) {
       const photos = config.source === "ambient" ? ambientPhotos(config) : importedPhotos();
-      cached = { day, png: photos.then((items): Promise<Buffer> => renderSlide(chooseSlide(items, day))) };
+      cached = { day, png: photos.then((items): Promise<Buffer> => renderSlide(items, day)) };
     }
     const current = cached;
     try {

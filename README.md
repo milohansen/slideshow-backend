@@ -19,8 +19,9 @@ A containerized backend service to ingest, process, and serve photos to ESPHome 
 ## PhotoPainter with Home Assistant
 
 `GET /api/photopainter/daily.png` serves a private 480 x 800 PNG for a
-portrait-mounted six-color frame. A portrait fills the screen. Two landscape
-photos share the screen, one above the other, when available.
+portrait-mounted six-color frame. One portrait fills the screen each day.
+The feed skips landscape and square photos. If there are no eligible portraits,
+it returns HTTP 502 rather than substituting another layout.
 
 The backend uses [EPD Optimize](https://paperlesspaper.github.io/epdoptimize/)
 with the aitjcize Spectra 6 palette and converts the result to the panel's
