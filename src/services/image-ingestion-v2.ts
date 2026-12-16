@@ -12,9 +12,9 @@ import { createWriteStream, readdirSync, renameSync, statSync, unlinkSync } from
 import { readFile, rm } from "fs/promises";
 import { extname } from "node:path";
 import { pipeline } from "node:stream/promises";
-import { createSource, hasExistingSource } from "../db/helpers-firestore.ts";
+import { createSource, getSourceByExternalId } from "../db/helpers-firestore.ts";
 import { fetchMediaItem, type PickedMediaItem } from "./google-photos.ts";
-import { runJob } from "./jobs.ts";
+import { dispatchPickerBatch } from "./jobs.ts";
 import { isGCSEnabled, uploadFile, uploadStream } from "./storage.ts";
 
 export type StagedImageInput = {
@@ -208,12 +208,17 @@ type ImportDetail = {
   readonly id: string;
   readonly status: "ingested" | "skipped" | "failed";
   readonly message: string;
+  readonly sourceId?: string;
 };
 
 async function ingestPhoto(accessToken: string, image: PickedMediaItem): Promise<ImportDetail> {
   const { id, mediaFile } = image;
   try {
-    if (await hasExistingSource(id)) {
+    const existing = await getSourceByExternalId(id);
+    if (existing?.origin === "google_photos" && existing.status === "staged") {
+      return { id, sourceId: existing.id, status: "ingested", message: "Retrying staged photo" };
+    }
+    if (existing) {
       return { id, status: "skipped", message: "Image already exists (duplicate)" };
     }
 
@@ -232,8 +237,7 @@ async function ingestPhoto(accessToken: string, image: PickedMediaItem): Promise
       return { id, status: "skipped", message: result.message || "Image already exists (duplicate)" };
     }
 
-    await runJob(result.sourceId);
-    return { id, status: "ingested", message: `Source ${result.sourceId} staged for processing` };
+    return { id, sourceId: result.sourceId, status: "ingested", message: `Source ${result.sourceId} staged for processing` };
   } catch (error) {
     console.error("Failed to ingest Google Photos image:", error);
     return { id, status: "failed", message: error instanceof Error ? error.message : "Unknown error" };
@@ -253,6 +257,22 @@ export async function ingestFromGooglePhotos(
   };
 
   await Promise.all(Array.from({ length: Math.min(4, images.length) }, worker));
+  // Keep each override well below Cloud Run's 32 KiB environment variable limit.
+  const batchSize = 200;
+  for (let start = 0; start < details.length; start += batchSize) {
+    const ids = details.slice(start, start + batchSize).flatMap(({ sourceId }): string[] => sourceId ? [sourceId] : []);
+    if (ids.length === 0) continue;
+    try {
+      await dispatchPickerBatch(ids);
+    } catch (error) {
+      console.error("Failed to dispatch staged Google Photos:", error);
+      for (let i = start; i < Math.min(start + batchSize, details.length); i++) {
+        if (details[i].sourceId) {
+          details[i] = { id: details[i].id, status: "failed", message: "Photo staged but processing could not start. Retry import." };
+        }
+      }
+    }
+  }
   const results = { ingested: 0, skipped: 0, failed: 0, details };
   for (const detail of details) {
     results[detail.status]++;

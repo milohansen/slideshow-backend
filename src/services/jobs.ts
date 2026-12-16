@@ -1,5 +1,7 @@
 import { JobsClient } from "@google-cloud/run";
-import { getSourcesByStatus } from "../db/helpers-firestore";
+import type { DocumentReference } from "@google-cloud/firestore";
+import { Collections, getFirestore } from "../db/firestore.ts";
+import { getSourcesByStatus } from "../db/helpers-firestore.ts";
 
 type JobQueueConfig = {
   projectId?: string;
@@ -17,24 +19,18 @@ export type ProcessingBatch = {
 
 let client: JobsClient | undefined;
 
-export async function runJob(targetId: string, config: JobQueueConfig = { projectId: process.env.GCP_PROJECT_ID, region: "northamerica-northeast1", jobName: "slideshow-processor" }): Promise<void> {
+export async function runJob(target: string | string[], config: JobQueueConfig = { projectId: process.env.GCP_PROJECT_ID, region: "northamerica-northeast1", jobName: "slideshow-processor" }): Promise<void> {
   client ??= new JobsClient();
   const jobPath = `projects/${config.projectId}/locations/${config.region}/jobs/${config.jobName}`;
+  const env = typeof target === "string"
+    ? { name: "TARGET_FILE_ID", value: target }
+    : { name: "TARGET_FILE_IDS", value: JSON.stringify(target) };
   try {
-    // Execute the job with batch information in environment variables
     const [operation] = await client.runJob({
       name: jobPath,
       overrides: {
-        containerOverrides: [
-          {
-            env: [
-              {
-                name: "TARGET_FILE_ID",
-                value: targetId,
-              },
-            ],
-          },
-        ],
+        taskCount: typeof target === "string" ? 1 : target.length,
+        containerOverrides: [{ env: [env] }],
       },
     });
 
@@ -45,11 +41,36 @@ export async function runJob(targetId: string, config: JobQueueConfig = { projec
   }
 }
 
-export async function runPendingJobs(config?: JobQueueConfig) {
+export async function dispatchPickerBatch(ids: string[]): Promise<void> {
+  const db = getFirestore();
+  const sources = db.collection(Collections.SOURCES);
+  const claimed = await db.runTransaction(async (transaction): Promise<string[]> => {
+    const docs = await transaction.getAll(...ids.map((id): DocumentReference => sources.doc(id)));
+    const staged = docs.filter((doc): boolean => doc.get("status") === "staged");
+    for (const doc of staged) {
+      transaction.update(doc.ref, { status: "processing", status_message: "Queued for processing" });
+    }
+    return staged.map((doc): string => doc.id);
+  });
+  if (!claimed.length) return;
+
+  try {
+    await runJob(claimed);
+  } catch (error) {
+    const batch = db.batch();
+    for (const id of claimed) {
+      batch.update(sources.doc(id), { status: "staged", status_message: "Dispatch failed. Retry import." });
+    }
+    await batch.commit();
+    throw error;
+  }
+}
+
+export async function runPendingJobs(config?: JobQueueConfig): Promise<void> {
   const stagedSources = await getSourcesByStatus("staged");
-  await Promise.all(
-    stagedSources.map(async (source) => {
-      await runJob(source.id, config);
-    })
-  );
+  // Picker owns its batches. Cold starts must not launch a job for every in-flight photo.
+  const pending = stagedSources.filter((source): boolean => source.origin !== "google_photos");
+  for (const source of pending) {
+    await runJob(source.id, config);
+  }
 }

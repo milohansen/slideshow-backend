@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { Collections, getFirestore } from "../db/firestore.ts";
-import { createBlob, createDeviceVariant, updateSource } from "../db/helpers-firestore.ts";
+import { createBlob, createDeviceVariant, getSource, updateSource, updateSourceStatus } from "../db/helpers-firestore.ts";
 import { generateImageAnalysis } from "../services/ai.ts";
 
 const processing = new Hono();
@@ -74,16 +74,25 @@ type Variant = {
   file_size: number;
 };
 
+processing.post("/:imageId/failed", async (c) => {
+  const source = await getSource(c.req.param("imageId"));
+  if (!source) return c.json({ error: "Source not found" }, 404);
+  if (source.status !== "ready") {
+    await updateSourceStatus(source.id, "failed", "Image processing failed after retries");
+  }
+  return c.json({ success: true });
+});
+
 processing.post("/:imageId/complete", async (c) => {
   const result = await c.req.json<ProcessingResult>();
 
-  updateSource(c.req.param("imageId"), {
-    status: result.status === "processed" ? "ready" : "failed",
-    blob_hash: result.blobHash,
-    processed_at: new Date().toISOString(),
-  });
-
   if (result.status === "duplicate") {
+    await updateSource(c.req.param("imageId"), {
+      status: "failed",
+      status_message: "Duplicate image",
+      blob_hash: result.blobHash,
+      processed_at: new Date().toISOString(),
+    });
     return c.json({ success: true });
   }
 
@@ -105,7 +114,7 @@ processing.post("/:imageId/complete", async (c) => {
     console.error(`[Processing] Failed to generate image analysis for blob ${result.blobHash}:`, error);
   });
 
-  await Promise.allSettled(result.variants.map(async (variant) => {
+  await Promise.all(result.variants.map(async (variant): Promise<void> => {
     await createDeviceVariant({
       device: variant.device,
       blob_hash: result.blobHash!,
@@ -118,6 +127,7 @@ processing.post("/:imageId/complete", async (c) => {
     });
   }));
 
+  await updateSourceStatus(c.req.param("imageId"), "ready", "Processed", result.blobHash);
   return c.json({ success: true });
 });
 

@@ -25,7 +25,16 @@ the selection, appear in the preview, or get imported.
 The backend fetches up to 12 thumbnails using your Google authorization.
 When you click **Import Selected Photos**, it skips existing photos before
 downloading originals and streams up to four at a time to staging storage.
-The processor handles staged photos separately.
+The processor handles staged photos separately. Each group of up to 200
+photos uses one Cloud Run execution with one task per photo. If dispatch
+fails, retry the import to reuse the staged originals.
+
+The `slideshow-processor` job runs `yarn tsx src/processor.ts`. Set
+`GCS_BUCKET_NAME` to the same bucket as the web service and `BACKEND_API_URL`
+to the web service URL. Set job parallelism to 8 to limit concurrent tasks.
+Single-photo jobs use `TARGET_FILE_ID`. For batches the service sets
+`TARGET_FILE_IDS` to a JSON array and each task selects its source using
+`CLOUD_RUN_TASK_INDEX`.
 
 ## PhotoPainter with Home Assistant
 

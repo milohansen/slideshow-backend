@@ -33,13 +33,13 @@ steps:
       - '--command=yarn,tsx,src/server.ts'
     id: Deploy Server
     entrypoint: gcloud
-    # Deploy as Cloud Run Job
+    # Keep the job's existing bucket and web callback when deploying a new image.
   - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
     entrypoint: gcloud
     args:
       - 'run'
       - 'jobs'
-      - 'deploy'
+      - 'update'
       - 'slideshow-processor'
       - >-
         --image=$_AR_HOSTNAME/$_AR_PROJECT_ID/$_AR_REPOSITORY/$REPO_NAME/$_SERVICE_NAME:$COMMIT_SHA
@@ -49,10 +49,6 @@ steps:
       - '--cpu=2'
       - '--memory=2Gi'
       - '--region=$_DEPLOY_REGION'
-      - '--set-env-vars=GCS_BUCKET_NAME=${_GCS_BUCKET_NAME}'
-      - '--set-env-vars=BACKEND_API_URL=${_BACKEND_API_URL}'
-      - '--set-env-vars=GEMINI_API_KEY=${_GEMINI_API_KEY}'
-      - '--service-account=${_SERVICE_ACCOUNT}'
       - '--command=yarn,tsx,src/processor.ts'
     id: Deploy Processor
 

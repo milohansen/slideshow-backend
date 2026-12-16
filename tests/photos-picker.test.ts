@@ -6,9 +6,11 @@ import { Writable } from "node:stream";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { getFirestore, initFirestore } from "../src/db/firestore.ts";
+import { targetFileId } from "../src/processor.ts";
 import photos from "../src/routes/photos.ts";
 import type { PickedMediaItem } from "../src/services/google-photos.ts";
 import { initStorage } from "../src/services/storage.ts";
+import { runJob } from "../src/services/jobs.ts";
 
 const app = new Hono<{ Variables: { accessToken: string } }>();
 app.use("*", async (c, next): Promise<void> => {
@@ -28,6 +30,20 @@ function photo(id: string): PickedMediaItem {
 }
 
 const video = { ...photo("video"), type: "VIDEO" };
+
+test("a large selection uses one execution and every task receives its own source", async (t): Promise<void> => {
+  const ids = Array.from({ length: 163 }, (_, i): string => `source-${i}`);
+  const jobs = t.mock.method(JobsClient.prototype, "runJob", async (): Promise<{ readonly name: string }[]> => [{ name: "job" }]);
+  await runJob(ids);
+  assert.equal(jobs.mock.callCount(), 1);
+  const { overrides } = jobs.mock.calls[0].arguments[0];
+  assert.equal(overrides.taskCount, ids.length);
+  const [variable] = overrides.containerOverrides[0].env;
+  const env = { [variable.name]: variable.value };
+  assert.deepEqual(ids.map((_, i): string => targetFileId({ ...env, CLOUD_RUN_TASK_INDEX: String(i) })), ids);
+  assert.throws((): string => targetFileId({ ...env, CLOUD_RUN_TASK_INDEX: "163" }), /task index/);
+  assert.equal(targetFileId({ TARGET_FILE_ID: "single" }), "single");
+});
 
 test("preview authorizes the first 12 photos across pages and isolates thumbnail failures", async (t): Promise<void> => {
   const thumbnails: string[] = [];
@@ -77,27 +93,34 @@ test("ingest streams originals with bounded concurrency, skips duplicates and re
   const staged: string[] = [];
   t.mock.method(getFirestore(), "collection", (): object => ({
     where: (_field: string, _op: string, id: string): object => ({
-      get: async (): Promise<object> => ({ docs: id === "duplicate" ? [{}] : [] }),
+      limit: (): object => ({
+        get: async (): Promise<object> => ({ docs: id === "duplicate" ? [{ data: (): object => ({ status: "ready" }) }] : [] }),
+      }),
     }),
-    doc: (): object => ({ set: async (source: { readonly external_id: string }): Promise<void> => { staged.push(source.external_id); } }),
+    doc: (id: string): object => ({ id, set: async (source: { readonly external_id: string }): Promise<void> => { staged.push(source.external_id); } }),
+  }));
+  t.mock.method(getFirestore(), "runTransaction", (claim: (tx: object) => Promise<string[]>): Promise<string[]> => claim({
+    getAll: async (...refs: { readonly id: string }[]): Promise<object[]> =>
+      refs.map((ref): object => ({ ref, id: ref.id, get: (): string => "staged" })),
+    update: (): void => {},
   }));
 
   let active = 0;
   let peak = 0;
   let bytes = 0;
-  let dispatched = 0;
   t.mock.method(File.prototype, "createWriteStream", (): Writable => new Writable({
     write(chunk, _encoding, done): void {
       bytes += chunk.length;
       done();
     },
+    final(done): void {
+      setImmediate().then((): void => {
+        active--;
+        done();
+      });
+    },
   }));
-  t.mock.method(JobsClient.prototype, "runJob", async (): Promise<{ readonly name: string }[]> => {
-    await setImmediate();
-    active--;
-    dispatched++;
-    return [{ name: "job" }];
-  });
+  const jobs = t.mock.method(JobsClient.prototype, "runJob", async (): Promise<{ readonly name: string }[]> => [{ name: "job" }]);
 
   const selection = Array.from({ length: 12 }, (_, i): PickedMediaItem => photo(String(i)));
   const downloads: string[] = [];
@@ -125,7 +148,8 @@ test("ingest streams originals with bounded concurrency, skips duplicates and re
   assert.equal(data.details[0].status, "skipped");
   assert.match(data.details[1].message, /403/);
   assert.ok(peak > 0 && peak <= 4);
-  assert.equal(dispatched, selection.length);
+  assert.equal(jobs.mock.callCount(), 1);
+  assert.equal(jobs.mock.calls[0].arguments[0].overrides.taskCount, selection.length);
   assert.equal(bytes, selection.length * "original".length);
   assert.deepEqual(downloads.sort(), ["/failed=d", ...selection.map(({ id }): string => `/${id}=d`)].sort());
   assert.deepEqual(staged.sort(), selection.map(({ id }): string => id).sort());

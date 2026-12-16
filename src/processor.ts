@@ -1,20 +1,33 @@
 /**
  * Image Processor Cloud Run Job v2
- * Processes a single image specified by TARGET_FILE_ID environment variable
- * Triggered by Cloud Workflow via Cloud Tasks
+ * Each Cloud Run task processes one source, including in a batch execution.
  */
 
 import { Storage, File } from "@google-cloud/storage";
 import { Buffer } from "node:buffer";
 import sharp from "sharp";
-import { processSourceV2 } from "./processor.ts";
+import { processSourceV2 } from "./processor/processor.ts";
 
 const storage = new Storage();
 
 // Cloud Run Jobs environment variables
-const TARGET_FILE_ID = process.env.TARGET_FILE_ID;
 const GCS_BUCKET_NAME = process.env.GCS_BUCKET_NAME;
 const BACKEND_API_URL = process.env.BACKEND_API_URL;
+
+export function targetFileId(env: NodeJS.ProcessEnv): string {
+  if (env.TARGET_FILE_IDS !== undefined) {
+    const ids: unknown = JSON.parse(env.TARGET_FILE_IDS);
+    const index = Number(env.CLOUD_RUN_TASK_INDEX);
+    if (!Array.isArray(ids) || !Number.isInteger(index) || typeof ids[index] !== "string" || !ids[index]) {
+      throw new Error("No source for this Cloud Run task index");
+    }
+    return ids[index];
+  }
+  if (!env.TARGET_FILE_ID) {
+    throw new Error("TARGET_FILE_ID or TARGET_FILE_IDS required");
+  }
+  return env.TARGET_FILE_ID;
+}
 
 type ProcessingStartResponse = {
   attempt: number;
@@ -127,33 +140,16 @@ async function findOriginalInGCS(imageId: string, bucketName: string): Promise<{
  * Register processing attempt with backend
  * Creates image record if it doesn't exist
  */
-async function registerAttempt(imageId: string, attempt: number, imageInfo?: { width: number; height: number; orientation: string; filePath: string }): Promise<ProcessingStartResponse | null> {
+async function registerAttempt(imageId: string): Promise<ProcessingStartResponse> {
   if (!BACKEND_API_URL) {
-    return null;
+    throw new Error("BACKEND_API_URL environment variable required");
   }
 
-  try {
-    const response = await fetch(`${BACKEND_API_URL}/api/processing/${imageId}/start`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      // body: JSON.stringify({
-      //   attempt,
-      //   ...(imageInfo && { imageInfo }),
-      // }),
-    });
-
-    if (!response.ok) {
-      console.warn(`Failed to register attempt: ${response.statusText}`);
-      return null;
-    }
-
-    return await response.json();
-  } catch (error) {
-    console.warn(`Could not register attempt with backend:`, error);
-    return null;
+  const response = await fetch(`${BACKEND_API_URL}/api/processing/${imageId}/start`, { method: "POST" });
+  if (!response.ok) {
+    throw new Error(`Failed to register processing attempt: HTTP ${response.status}`);
   }
+  return response.json();
 }
 
 /**
@@ -164,7 +160,7 @@ async function reportMaxRetriesFailed(imageId: string, error: string, attemptCou
     throw new Error("BACKEND_API_URL environment variable required");
   }
 
-  await fetch(`${BACKEND_API_URL}/api/processing/${imageId}/failed`, {
+  const response = await fetch(`${BACKEND_API_URL}/api/processing/${imageId}/failed`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -174,43 +170,25 @@ async function reportMaxRetriesFailed(imageId: string, error: string, attemptCou
       attempt_count: attemptCount,
     }),
   });
-}
-
-/**
- * Report transient failure to backend
- */
-async function reportTransientFailure(imageId: string, error: string, attempt: number): Promise<void> {
-  if (!BACKEND_API_URL) {
-    throw new Error("BACKEND_API_URL environment variable required");
+  if (!response.ok) {
+    throw new Error(`Failed to report processing failure: HTTP ${response.status}`);
   }
-
-  await fetch(`${BACKEND_API_URL}/api/images/${imageId}/failed`, {
-    method: "PATCH",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ error, attempt }),
-  });
 }
 
 /**
  * Main entry point
  */
-async function main() {
-  const MAX_RETRIES = 3;
+async function main(): Promise<void> {
+  const MAX_ATTEMPTS = 4; // Initial attempt plus three Cloud Run retries.
   const TASK_ATTEMPT = parseInt(process.env.CLOUD_RUN_TASK_ATTEMPT || "0") + 1;
 
-  console.log(`🚀 Image Processor v2 starting (attempt ${TASK_ATTEMPT}/${MAX_RETRIES})`);
-
-  if (!TARGET_FILE_ID) {
-    throw new Error("TARGET_FILE_ID environment variable required");
-  }
+  console.log(`🚀 Image Processor v2 starting (attempt ${TASK_ATTEMPT}/${MAX_ATTEMPTS})`);
 
   if (!GCS_BUCKET_NAME) {
     throw new Error("GCS_BUCKET_NAME environment variable required");
   }
 
-  const imageId = TARGET_FILE_ID;
+  const imageId = targetFileId(process.env);
 
   try {
     console.log(`\n🖼️  Processing image ${imageId}`);
@@ -228,18 +206,12 @@ async function main() {
     // Step 2: Try to fetch image details from backend (optional)
     // const backendImage = await fetchImageDetails(imageId);
 
-    const startResponse = await registerAttempt(imageId, TASK_ATTEMPT);
-
-    if (!startResponse) {
-      console.warn("No attempt response. Cancelling.");
-      return;
-    }
+    const startResponse = await registerAttempt(imageId);
 
     const devices = startResponse.devices || [];
 
     if (devices.length === 0) {
-      console.warn(`   No devices available, skipping processing`);
-      return;
+      throw new Error("No devices available for processing");
     }
 
     console.log(`   Targeting ${devices.length} devices`);
@@ -256,7 +228,7 @@ async function main() {
     };
 
     // Step 5: Process image
-    const result =await processSourceV2({
+    const result = await processSourceV2({
       source: {
         id: imageId,
         staging_path: startResponse.source.staging_path,
@@ -275,8 +247,6 @@ async function main() {
       checkBlobExists,
     });
 
-    console.log(`   ✅ Successfully processed ${imageId}`);
-
     const response = await fetch(`${BACKEND_API_URL}/api/processing/${imageId}/complete`, {
       method: "POST",
       headers: {
@@ -285,19 +255,19 @@ async function main() {
       body: JSON.stringify(result),
     });
 
+    if (!response.ok) {
+      throw new Error(`Failed to save processed image: HTTP ${response.status}`);
+    }
     console.log(`\n✨ Job complete`);
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
     console.error(`   ❌ Processing failed: ${errorMessage}`);
 
     try {
-      if (TASK_ATTEMPT >= MAX_RETRIES) {
+      if (TASK_ATTEMPT >= MAX_ATTEMPTS) {
         // Max retries reached - record as failed task
         console.log(`   ⚠️  Max retries reached, recording failed task`);
         await reportMaxRetriesFailed(imageId, errorMessage, TASK_ATTEMPT);
-      } else {
-        // Transient failure - will be retried by Cloud Run Jobs
-        await reportTransientFailure(imageId, errorMessage, TASK_ATTEMPT);
       }
     } catch (reportError) {
       console.error(`   ⚠️  Failed to report error to backend:`, reportError);
@@ -309,5 +279,5 @@ async function main() {
 }
 
 if (import.meta.main) {
-  main();
+  await main();
 }

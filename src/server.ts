@@ -30,7 +30,9 @@ initStorage();
 // Initialize Firestore with error handling
 try {
   await initFirestore();
-  runPendingJobs();
+  runPendingJobs().catch((error: unknown): void => {
+    console.error("Failed to dispatch pending sources:", error);
+  });
 } catch (error) {
   console.error("🔥 Failed to initialize Firestore:", error);
   console.error("💡 Make sure:");

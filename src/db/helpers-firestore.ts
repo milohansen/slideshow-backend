@@ -189,11 +189,11 @@ export async function getSourcesForBlob(blobHash: string): Promise<Source[]> {
   return snapshot.docs.map((doc) => doc.data() as Source);
 }
 
-export async function hasExistingSource(externalId: string): Promise<boolean> {
+export async function getSourceByExternalId(externalId: string): Promise<Source | undefined> {
   const db = getFirestore();
-  const snapshot = await db.collection(Collections.SOURCES).where("external_id", "==", externalId).get();
+  const snapshot = await db.collection(Collections.SOURCES).where("external_id", "==", externalId).limit(1).get();
 
-  return snapshot.docs.length > 0;
+  return snapshot.docs[0]?.data() as Source | undefined;
 }
 
 /**
