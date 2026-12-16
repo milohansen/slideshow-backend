@@ -88,6 +88,7 @@ export const Collections = {
   DEVICE_VARIANTS: "device_variants",
   DEVICES: "devices",
   DEVICE_QUEUE_STATE: "device_queue_state",
+  PHOTOPAINTER: "photopainter",
   AUTH_SESSIONS: "auth_sessions",
   PICKER_SESSIONS: "picker_sessions",
   FAILED_TASKS: "failed_tasks",

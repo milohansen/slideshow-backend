@@ -45,8 +45,36 @@ it returns HTTP 502 rather than substituting another layout.
 
 The backend uses [EPD Optimize](https://paperlesspaper.github.io/epdoptimize/)
 with the aitjcize Spectra 6 palette and converts the result to the panel's
-six ink colors. Each server instance caches the result until midnight UTC.
-Home Assistant decides when to refresh the frame.
+six ink colors. Home Assistant decides when to refresh the frame.
+
+### Manually change the hallway portrait
+
+In imported-library mode the selected original is shared across instances
+in Firestore (`photopainter/hallway-frame`). The rotation changes at 6 AM
+America/New_York, including on daylight saving changes. Each instance reuses
+its rendered PNG while the selected original stays the same. Ambient mode
+retains its separate daily UTC rotation.
+
+Set `PHOTOPAINTER_USER_ID` on the web service to the owner's Google account
+ID (the `user_id` of their Picker session, not an email). Only this signed-in
+account can open **PhotoPainter** at `/photopainter`. Pick a thumbnail or use
+**Next portrait** to change the feed. The preview is the PNG that Home
+Assistant will fetch, not a live view of the physical frame. A web selection
+does not upload anything and lasts until the next change or 6 AM.
+
+In Home Assistant, **Resend** runs the existing daily automation's actions.
+**Next portrait** runs `script.hallway_photopainter_next`, a single-mode
+script which triggers that same automation. To distinguish the two, append
+this template to the Generic Camera still URL:
+
+```text
+?next_at={{ as_timestamp(state_attr('script.hallway_photopainter_next', 'last_triggered'), 0) | int if is_state('script.hallway_photopainter_next', 'on') else 0 }}
+```
+
+The script timestamp identifies one press, not a credential. Repeated
+fetches during the same run do not skip additional photos. Ordinary reads
+and Resend do not advance the rotation. If Bluetooth fails after a selection,
+use Resend to retry it.
 
 PhotoPainter reads the original, not a device variant. The `hallway-frame`
 device has `generate_variants: false` to skip the older full-screen and

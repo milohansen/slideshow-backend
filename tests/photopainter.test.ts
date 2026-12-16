@@ -1,10 +1,16 @@
+import { File } from "@google-cloud/storage";
+import { status } from "@grpc/grpc-js";
+import { Hono } from "hono";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { test } from "node:test";
 import sharp from "sharp";
+import { Collections, getFirestore, initFirestore } from "../src/db/firestore.ts";
 import { photoPainterRoutes } from "../src/routes/photopainter.ts";
-import { renderSlide } from "../src/services/photopainter.ts";
+import ui from "../src/routes/ui.tsx";
+import { frameDay, renderSlide } from "../src/services/photopainter.ts";
 import type { Photo } from "../src/services/ambient.ts";
+import { initStorage } from "../src/services/storage.ts";
 
 function portrait(id: string, background: string): Photo {
   return {
@@ -91,4 +97,118 @@ test("private camera retries a failed Ambient fetch and reuses one daily render"
   const repeat = await app.request("/daily.png", { headers });
   assert.deepEqual(await repeat.arrayBuffer(), await response.arrayBuffer());
   assert.equal(requests.mock.callCount(), 4);
+});
+
+test("the hallway day changes at 6 AM Eastern even on both daylight saving transitions", (): void => {
+  for (const boundary of ["2026-03-08T10:00:00Z", "2026-11-01T11:00:00Z"]) {
+    const six = Date.parse(boundary);
+    assert.equal(frameDay(six - 1) + 1, frameDay(six));
+    assert.equal(frameDay(six - 1), frameDay(six - 8 * 3600000));
+  }
+});
+
+test("the owner's preview, selections and idempotent camera presses share a single portrait until 6 AM", async (t): Promise<void> => {
+  const password = randomBytes(32).toString("hex");
+  const config = JSON.stringify({ source: "library", password });
+  const origin = "https://slideshow.example";
+  Object.assign(process.env, {
+    GCP_PROJECT_ID: "photopainter-test", FIRESTORE_EMULATOR_HOST: "127.0.0.1:1", GCS_BUCKET_NAME: "test",
+    PHOTOPAINTER_CONFIG: config, PHOTOPAINTER_USER_ID: "owner", REDIRECT_URI: `${origin}/auth/google/callback`,
+  });
+  await initFirestore();
+  initStorage();
+  let now = Date.parse("2026-12-16T21:00:00Z");
+  t.mock.method(Date, "now", (): number => now);
+  const colors = new Map([["a", "red"], ["b", "blue"], ["c", "green"], ["private", "black"]]);
+  const rows = [...colors.keys()].map((hash): object => ({
+    data: (): object => ({
+      hash, width: 480, height: 800, storage_path: `gs://test/images/originals/${hash}`,
+      origin: "google_photos", blob_hash: hash, user_id: hash === "private" ? "another user" : undefined,
+    }),
+  }));
+  const catalog = { get: async (): Promise<object> => ({ docs: rows }) };
+  type State = { readonly id: string; readonly nextAt: number; readonly day: number };
+  let state: State | undefined;
+  let revision = 0;
+  const ref = {
+    get: async (): Promise<object> => {
+      const read = state;
+      return { data: (): State | undefined => read, exists: !!read, updateTime: revision };
+    },
+    create: async (data: State): Promise<void> => {
+      assert.equal(state, undefined);
+      state = data;
+      revision++;
+    },
+    update: async (data: State, condition: { lastUpdateTime: number }): Promise<void> => {
+      if (condition.lastUpdateTime !== revision) {
+        throw Object.assign(new Error("Concurrent write"), { code: status.FAILED_PRECONDITION });
+      }
+      state = data;
+      revision++;
+    },
+  };
+  t.mock.method(getFirestore(), "collection", (name: string): object => {
+    if (name === Collections.PHOTOPAINTER) return { doc: (): object => ref };
+    if (name === Collections.SOURCES) return { where: (): object => catalog };
+    assert.equal(name, Collections.BLOBS);
+    return catalog;
+  });
+  t.mock.method(File.prototype, "download", async function (this: File): Promise<Uint8Array[]> {
+    const color = colors.get(this.name.split("/").at(-1) ?? "");
+    assert.ok(color);
+    return [await portrait("test", color).load()];
+  });
+
+  const app = new Hono<{ Variables: { userId: string } }>();
+  let user = "";
+  app.use("*", async (c, next): Promise<void> => {
+    c.set("userId", user);
+    await next();
+  });
+  app.route("/", ui);
+  const select = (selection: string, from = origin): Promise<Response> => Promise.resolve(app.request("/photopainter", {
+    method: "POST", headers: { origin: from }, body: new URLSearchParams({ selection }),
+  }));
+  const camera = photoPainterRoutes(config);
+  const headers = { authorization: `Basic ${Buffer.from(`photopainter:${password}`).toString("base64")}` };
+  const read = async (press = 0): Promise<Buffer> => {
+    const response = await camera.request(`/daily.png?next_at=${press}`, { headers });
+    assert.equal(response.status, 200);
+    return Buffer.from(await response.arrayBuffer());
+  };
+
+  assert.equal((await app.request("/photopainter")).headers.get("location"), `${origin}/auth/google?returnTo=photopainter`);
+  user = "another user";
+  assert.equal((await select("next")).status, 403);
+  user = "owner";
+  assert.equal((await select("next", "https://other.example")).status, 403);
+  assert.equal((await select("private")).status, 422);
+  assert.equal((await camera.request("/daily.png?next_at=1")).status, 401);
+  assert.equal((await camera.request("/daily.png?next_at=bad", { headers })).status, 400);
+  assert.equal(revision, 0);
+  assert.equal((await select("a")).status, 303);
+  const first = await read();
+  const preview = await app.request("/photopainter");
+  const html = await preview.text();
+  assert.match(preview.headers.get("cache-control") ?? "", /no-store/);
+  assert.ok(html.includes(`data:image/png;base64,${first.toString("base64")}`));
+  assert.ok(!html.includes(password) && !html.includes("/thumbnails/private"));
+  assert.equal((html.match(/\/thumbnails\//g) ?? []).length, 3);
+  const press = now / 1000;
+  const [next, retry] = await Promise.all([read(press), read(press)]);
+  assert.notDeepEqual(next, first);
+  assert.deepEqual(next, retry);
+  assert.deepEqual(await read(), next);
+  assert.equal(state?.id, "b");
+  assert.equal(revision, 2);
+  assert.equal((await select("next")).status, 303);
+  assert.equal(state?.id, "c");
+  assert.notDeepEqual(await read(press), next);
+  now = Date.parse("2026-12-17T10:59:59Z");
+  await read(press);
+  assert.equal(state?.id, "c");
+  now += 1000;
+  assert.deepEqual(await read(press), first);
+  assert.equal(revision, 4);
 });

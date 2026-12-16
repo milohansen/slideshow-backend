@@ -1,5 +1,6 @@
 import type { FC } from "hono/jsx";
 import type { Child } from "hono/jsx";
+import { frameControlsEnabled } from "../routes/photopainter.ts";
 
 type LayoutProps = {
   title: string;
@@ -25,6 +26,7 @@ export const Layout: FC<LayoutProps> = ({ title, children }) => {
             <li><a href="/queues">Queues</a></li>
             <li><a href="/upload">Upload</a></li>
             <li><a href="/photos-picker">Google Photos</a></li>
+            {frameControlsEnabled() && <li><a href="/photopainter">PhotoPainter</a></li>}
           </ul>
         </nav>
         <div class="container">

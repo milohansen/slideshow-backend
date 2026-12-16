@@ -2,6 +2,8 @@ import { Hono } from "hono";
 import { Collections, getFirestore } from "../db/firestore.ts";
 import { countVariantsForBlob, getActivePickerSession, getAllDevices, getBlob, getDeviceVariantsForBlob, getSourcesForBlob } from "../db/helpers-firestore.ts";
 import { getUserId } from "../middleware/auth.ts";
+import { importedPhotos, librarySlide, PortraitUnavailable, portraits } from "../services/photopainter.ts";
+import { frameControlsEnabled } from "./photopainter.ts";
 import { runJob } from "../services/jobs.ts";
 import { createReadStream } from "../services/storage.ts";
 import { Devices } from "../views/devices.tsx";
@@ -9,6 +11,7 @@ import { Home } from "../views/home.tsx";
 import { Images } from "../views/images.tsx";
 import { Image } from "../views/image.tsx";
 import { PhotosPicker } from "../views/photos-picker.tsx";
+import { PhotoPainter } from "../views/photopainter.tsx";
 import { Queues } from "../views/queues.tsx";
 import { Upload } from "../views/upload.tsx";
 
@@ -264,6 +267,45 @@ ui.get("/thumbnails/:imageId", async (c) => {
     "Content-Type": "image/jpeg",
     "Cache-Control": "public, max-age=31536000",
   });
+});
+
+ui.use("/photopainter", async (c, next): Promise<Response | void> => {
+  if (!frameControlsEnabled()) return c.notFound();
+  c.header("Cache-Control", "private, no-store");
+  c.header("X-Frame-Options", "DENY");
+  const user = getUserId(c);
+  if (!user) {
+    const origin = process.env.REDIRECT_URI ? new URL(process.env.REDIRECT_URI).origin : "";
+    return c.redirect(`${origin}/auth/google?returnTo=photopainter`);
+  }
+  if (user !== process.env.PHOTOPAINTER_USER_ID) return c.text("This account cannot control the hallway frame.", 403);
+  await next();
+});
+
+ui.get("/photopainter", async (c): Promise<Response> => {
+  try {
+    const gallery = portraits(await importedPhotos());
+    const slide = await librarySlide("current", gallery);
+    return c.html(<PhotoPainter gallery={gallery} slide={slide} />);
+  } catch (error) {
+    console.error("PhotoPainter preview failed:", error);
+    return c.text("Unable to load the PhotoPainter preview. Check the imported portraits and try again.", 502);
+  }
+});
+
+ui.post("/photopainter", async (c): Promise<Response> => {
+  const origin = new URL(process.env.REDIRECT_URI ?? c.req.url).origin;
+  if (c.req.header("Origin") !== origin) return c.text("Invalid request origin.", 403);
+  const { selection } = await c.req.parseBody();
+  if (typeof selection !== "string" || !selection) return c.text("Select a portrait.", 400);
+  try {
+    await librarySlide(selection === "next" ? "next" : { id: selection });
+    return c.redirect("/photopainter", 303);
+  } catch (error) {
+    if (error instanceof PortraitUnavailable) return c.text(error.message, 422);
+    console.error("PhotoPainter selection failed:", error);
+    return c.text("Unable to set the portrait. Refresh the preview before trying again.", 502);
+  }
 });
 
 // Google Photos Picker page

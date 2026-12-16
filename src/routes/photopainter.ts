@@ -1,7 +1,7 @@
 import { Hono, type Context } from "hono";
 import { basicAuth } from "hono/basic-auth";
 import { ambientPhotos, type FrameConfig } from "../services/ambient.ts";
-import { importedPhotos, renderSlide } from "../services/photopainter.ts";
+import { librarySlide, renderSlide } from "../services/photopainter.ts";
 
 function parseConfig(value: string): FrameConfig {
   const config: unknown = JSON.parse(value);
@@ -22,23 +22,44 @@ function parseConfig(value: string): FrameConfig {
   return { source: "ambient", client_id, client_secret, refresh_token, deviceId, password };
 }
 
+export function frameControlsEnabled(): boolean {
+  const config = process.env.PHOTOPAINTER_CONFIG;
+  return Boolean(config && process.env.PHOTOPAINTER_USER_ID && parseConfig(config).source === "library");
+}
+
 export function photoPainterRoutes(value: string | undefined): Hono {
   const app = new Hono();
   if (!value) return app;
   const config = parseConfig(value);
   let cached: { readonly day: number; readonly png: Promise<Buffer> } | undefined;
-  app.get("/daily.png", basicAuth({ username: "photopainter", password: config.password }), async (c: Context): Promise<Response> => {
+  async function ambientImage(source: FrameConfig & { source: "ambient" }): Promise<Buffer> {
     const day = Math.floor(Date.now() / 86400000);
     if (cached?.day !== day) {
-      const photos = config.source === "ambient" ? ambientPhotos(config) : importedPhotos();
-      cached = { day, png: photos.then((items): Promise<Buffer> => renderSlide(items, day)) };
+      cached = { day, png: ambientPhotos(source).then((items): Promise<Buffer> => renderSlide(items, day)) };
     }
     const current = cached;
     try {
-      const image = await current.png;
-      return c.body(new Uint8Array(image), 200, { "Content-Type": "image/png", "Cache-Control": "private, no-store" });
+      return await current.png;
     } catch (error) {
       if (cached === current) cached = undefined;
+      throw error;
+    }
+  }
+
+  app.get("/daily.png", basicAuth({ username: "photopainter", password: config.password }), async (c: Context): Promise<Response> => {
+    const press = c.req.query("next_at") ?? "0";
+    if (!/^\d{1,10}$/.test(press) || Number(press) > Date.now() / 1000 + 10) {
+      return c.json({ error: "Invalid Next portrait timestamp" }, 400);
+    }
+    if (Number(press) && (c.req.method !== "GET" || c.req.header("Sec-Fetch-Site") || c.req.header("Origin"))) {
+      return c.json({ error: "Only the Home Assistant camera can request a new portrait" }, 403);
+    }
+    try {
+      const image = config.source === "ambient"
+        ? await ambientImage(config)
+        : (await librarySlide({ nextAt: Number(press) })).png;
+      return c.body(new Uint8Array(image), 200, { "Content-Type": "image/png", "Cache-Control": "private, no-store" });
+    } catch (error) {
       console.error("PhotoPainter image failed:", error instanceof Error ? error.message : "Unknown error");
       return c.json({ error: "Unable to prepare PhotoPainter image" }, 502);
     }

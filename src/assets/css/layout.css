@@ -20,6 +20,7 @@ nav {
 nav ul {
   list-style: none;
   display: flex;
+  flex-wrap: wrap;
   gap: 2rem;
   align-items: center;
 }
@@ -194,4 +195,57 @@ th {
 .button:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.frame-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2rem;
+}
+
+.frame-preview > div {
+  flex: 1 1 18rem;
+  max-width: 30rem;
+}
+
+.frame-preview img {
+  max-width: 100%;
+  height: auto;
+}
+
+.frame-preview p {
+  margin: 1rem 0;
+}
+
+.frame-preview a {
+  display: inline-block;
+  margin: 0.75rem;
+  color: #216594;
+}
+
+.frame-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(100px, 1fr));
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.frame-gallery button {
+  cursor: pointer;
+  border: none;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.frame-gallery button:is(:hover, :focus-visible, :disabled) {
+  outline: 3px solid #2980b9;
+  outline-offset: 2px;
+}
+
+.frame-gallery img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 3 / 5;
+  object-fit: cover;
 }

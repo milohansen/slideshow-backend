@@ -10,7 +10,7 @@ const auth = new Hono<{ Variables: { session: UserSession | null } }>();
  * Initiates Google OAuth flow
  */
 auth.get("/google", async (c) => {
-  const state = crypto.randomUUID();
+  const state = (c.req.query("returnTo") === "photopainter" ? "photopainter-" : "") + crypto.randomUUID();
   const codeVerifier = crypto.randomUUID();
 
   // Required scopes for Google Photos Picker API
@@ -104,8 +104,7 @@ auth.get("/google/callback", async (c) => {
 
     console.log(`✅ User authenticated: ${userInfo.email || userInfo.sub}`);
 
-    // Redirect to photos picker page
-    return c.redirect("/photos-picker");
+    return c.redirect(state.startsWith("photopainter-") ? "/photopainter" : "/photos-picker");
   } catch (error) {
     console.error("OAuth token exchange error:", error);
     return c.html(`<html><body><h1>Authentication Failed</h1><p>${error instanceof Error ? error.message : "Unknown error"}</p><a href="/">Go Home</a></body></html>`, 500);
