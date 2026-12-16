@@ -3,8 +3,8 @@
  * Register devices from DEVICES.md file
  */
 
-import { initFirestore } from "./db/firestore.ts";
-import { upsertDevice, getAllDevices } from "./db/helpers-firestore.ts";
+import { initFirestore } from "../src/db/firestore.ts";
+import { upsertDevice, getAllDevices } from "../src/db/helpers-firestore.ts";
 
 type Device = {
   id: string;
@@ -14,6 +14,7 @@ type Device = {
   height: number;
   type: string;
   orientation: "portrait" | "landscape";
+  readonly generate_variants?: boolean;
 }
 
 const devices: Device[] = [
@@ -39,14 +40,15 @@ const devices: Device[] = [
     id: "hallway-frame",
     name: "Frame",
     area: "Hallway",
-    width: 800,
-    height: 480,
+    width: 480,
+    height: 800,
     type: "E-Ink (Color)",
-    orientation: "landscape",
+    orientation: "portrait",
+    generate_variants: false,
   },
 ];
 
-async function registerDevices() {
+async function registerDevices(): Promise<void> {
   await initFirestore();
   
   console.log(`Registering ${devices.length} devices...\n`);
@@ -59,6 +61,7 @@ async function registerDevices() {
       width: device.width,
       height: device.height,
       orientation: device.orientation,
+      generate_variants: device.generate_variants,
       gap: 0,
       created_at: new Date().toISOString(),
       last_seen: new Date().toISOString(),

@@ -8,6 +8,7 @@ import { setImmediate } from "node:timers/promises";
 import { getFirestore, initFirestore } from "../src/db/firestore.ts";
 import { targetFileId } from "../src/processor.ts";
 import photos from "../src/routes/photos.ts";
+import processing from "../src/routes/processing.ts";
 import type { PickedMediaItem } from "../src/services/google-photos.ts";
 import { initStorage } from "../src/services/storage.ts";
 import { runJob } from "../src/services/jobs.ts";
@@ -30,6 +31,36 @@ function photo(id: string): PickedMediaItem {
 }
 
 const video = { ...photo("video"), type: "VIDEO" };
+
+test("processing only targets devices using variants, even if none remain", async (t): Promise<void> => {
+  process.env.GCP_PROJECT_ID = "picker-test";
+  process.env.FIRESTORE_EMULATOR_HOST = "127.0.0.1:1";
+  await initFirestore();
+  const devices = [
+    { id: "hallway-frame", generate_variants: false },
+    { id: "kitchen-display", generate_variants: undefined },
+  ];
+  t.mock.method(getFirestore(), "collection", (): object => ({
+    orderBy: (): object => ({
+      get: async (): Promise<object> => ({
+        docs: devices.map((device): object => ({
+          id: device.id,
+          get: (field: keyof typeof device): unknown => device[field],
+          data: (): object => device,
+        })),
+      }),
+    }),
+    doc: (): object => ({ get: async (): Promise<object> => ({ data: (): object => ({ id: "photo" }) }) }),
+  }));
+
+  const start = async (): Promise<{ devices: { id: string }[]; source: { id: string } }> =>
+    (await processing.request("/photo/start", { method: "POST" })).json();
+  assert.deepEqual((await start()).devices.map(({ id }): string => id), ["kitchen-display"]);
+  devices.pop();
+  const result = await start();
+  assert.deepEqual(result.devices, []);
+  assert.equal(result.source.id, "photo");
+});
 
 test("a large selection uses one execution and every task receives its own source", async (t): Promise<void> => {
   const ids = Array.from({ length: 163 }, (_, i): string => `source-${i}`);

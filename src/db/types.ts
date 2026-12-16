@@ -63,6 +63,7 @@ export type Device = {
   width: number;
   height: number;
   orientation: Orientation;
+  readonly generate_variants?: boolean;
   layouts?: string; // JSON string
   gap: number;
   capabilities?: string; // JSON string

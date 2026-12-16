@@ -208,11 +208,8 @@ async function main(): Promise<void> {
 
     const startResponse = await registerAttempt(imageId);
 
-    const devices = startResponse.devices || [];
-
-    if (devices.length === 0) {
-      throw new Error("No devices available for processing");
-    }
+    // Originals and thumbnails are still needed when no device uses pre-rendered variants.
+    const devices = startResponse.devices;
 
     console.log(`   Targeting ${devices.length} devices`);
 

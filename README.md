@@ -48,6 +48,12 @@ with the aitjcize Spectra 6 palette and converts the result to the panel's
 six ink colors. Each server instance caches the result until midnight UTC.
 Home Assistant decides when to refresh the frame.
 
+PhotoPainter reads the original, not a device variant. The `hallway-frame`
+device has `generate_variants: false` to skip the older full-screen and
+two-photo crops on future imports. This leaves existing files, shared
+thumbnails, and other devices alone. Devices without this field still get
+variants.
+
 ### Choose the photo source
 
 Use Node.js 24 and a signed-in `gcloud` CLI in a private terminal. First

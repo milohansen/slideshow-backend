@@ -22,7 +22,8 @@ processing.use("/:imageId/start", async (c) => {
   const devicesSnapshot = await db.collection(Collections.DEVICES).orderBy("created_at", "desc").get();
   const sourceDoc = await db.collection(Collections.SOURCES).doc(c.req.param("imageId")).get()
 
-  const devices = devicesSnapshot.docs.map((doc) => {
+  const targets = devicesSnapshot.docs.filter((doc): boolean => doc.get("generate_variants") !== false);
+  const devices = targets.map((doc) => {
     const data = doc.data();
     return {
       id: doc.id,

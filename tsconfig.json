@@ -9,7 +9,7 @@
     "verbatimModuleSyntax": true,
     "jsx": "react-jsx",
     "jsxImportSource": "hono/jsx",
-    "lib": ["esnext", "dom", "dom.iterable"],
+    "lib": ["esnext", "dom", "dom.iterable", "dom.asynciterable"],
     "skipLibCheck": true,
     "resolveJsonModule": true
   }
