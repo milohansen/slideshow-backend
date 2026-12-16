@@ -6,6 +6,7 @@
 import { Storage } from "@google-cloud/storage";
 import type { UploadOptions } from "@google-cloud/storage";
 import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 
 let storage: Storage | null = null;
 let bucketName: string | null = null;
@@ -64,6 +65,16 @@ export async function uploadFile(localPath: string, gcsPath: string, contentType
     console.error(`Failed to upload ${localPath} to GCS:`, error);
     throw error;
   }
+}
+
+export async function uploadStream(body: ReadableStream<Uint8Array>, gcsPath: string, contentType: string): Promise<string> {
+  if (!storage || !bucketName) {
+    throw new Error("Google Cloud Storage not initialized");
+  }
+
+  const file = storage.bucket(bucketName).file(gcsPath);
+  await pipeline(body, file.createWriteStream({ resumable: false, contentType }));
+  return `gs://${bucketName}/${gcsPath}`;
 }
 
 /**

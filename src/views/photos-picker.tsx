@@ -16,7 +16,7 @@ export const PhotosPicker: FC<PhotosPickerProps> = ({ session, error }) => {
       
       <div class="container">
         <h1>Import from Google Photos</h1>
-        <p class="subtitle">Select photos from your Google Photos library to add to the slideshow</p>
+        <p class="subtitle">Select photos from Google Photos. Videos are automatically skipped.</p>
 
         {error && (
           <div class="error-message">

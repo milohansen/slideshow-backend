@@ -164,8 +164,6 @@ export async function listMediaItems(
   }
 
   const data = await response.json();
-  console.log("listMediaItems", "data", data);
-
   return {
     mediaItems: data.mediaItems || [],
     nextPageToken: data.nextPageToken,
@@ -173,21 +171,20 @@ export async function listMediaItems(
 }
 
 /**
- * Get all media items from a picker session (handles pagination)
+ * Google hosts the picker and doesn't support a photos-only filter.
  */
-export async function getAllMediaItems(accessToken: string, pickerSessionId: string): Promise<PickedMediaItem[]> {
-  const allItems: PickedMediaItem[] = [];
+export async function getPickedPhotos(accessToken: string, pickerSessionId: string): Promise<PickedMediaItem[]> {
+  const photos: PickedMediaItem[] = [];
   let pageToken: string | undefined;
 
   do {
     const result = await listMediaItems(accessToken, pickerSessionId, 100, pageToken);
-    allItems.push(...result.mediaItems);
+    photos.push(...result.mediaItems.filter((item): boolean => item.type === "PHOTO"));
     pageToken = result.nextPageToken;
   } while (pageToken);
 
-  console.log(`📸 Retrieved ${allItems.length} media items from picker session`);
-
-  return allItems;
+  console.log(`Retrieved ${photos.length} photos from picker session`);
+  return photos;
 }
 
 /**
@@ -213,34 +210,31 @@ export async function cleanupExpiredSessions(): Promise<void> {
   await deleteExpiredPickerSessions();
 }
 
-/**
- * Download media item from Google Photos
- * @param accessToken - OAuth 2.0 access token (required for Picker API baseUrl)
- * @param baseUrl - Base URL from media item
- * @param width - Optional width for download (default: original)
- * @param height - Optional height for download (default: original)
- */
-export async function downloadMediaItem(accessToken: string, baseUrl: string, width?: number, height?: number): Promise<Uint8Array> {
-  let downloadUrl = baseUrl;
-
-  // Add download parameters
-  // Format: =w{width}-h{height} or =d for original
-  if (width && height) {
-    downloadUrl = `${baseUrl}=w${width}-h${height}`;
-  } else {
-    downloadUrl = `${baseUrl}=d`; // Download original
-  }
-
-  const response = await fetch(downloadUrl, {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-    },
+export async function fetchMediaItem(accessToken: string, item: PickedMediaItem, preview = false): Promise<Response> {
+  const parameters = preview ? "w400-h400" : "d";
+  const response = await fetch(`${item.mediaFile.baseUrl}=${parameters}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+    signal: preview ? AbortSignal.timeout(15000) : undefined,
   });
 
   if (!response.ok) {
+    await response.body?.cancel();
     throw new Error(`Failed to download media: ${response.status} ${response.statusText}`);
   }
+  return response;
+}
 
-  const arrayBuffer = await response.arrayBuffer();
-  return new Uint8Array(arrayBuffer);
+export async function getPickerPreview(accessToken: string, item: PickedMediaItem): Promise<string | null> {
+  try {
+    const response = await fetchMediaItem(accessToken, item, true);
+    const type = response.headers.get("content-type")?.split(";")[0];
+    if (!response.body || !type?.startsWith("image/")) {
+      await response.body?.cancel();
+      throw new Error("Expected an image from Google Photos");
+    }
+    return `data:${type};base64,${Buffer.from(await response.arrayBuffer()).toString("base64")}`;
+  } catch (error) {
+    console.error("Failed to load Google Photos preview:", error);
+    return null;
+  }
 }

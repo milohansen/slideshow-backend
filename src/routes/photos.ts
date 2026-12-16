@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { getAccessToken, getUserId } from "../middleware/auth.ts";
-import { createPickerSession, deletePickerSession, getAllMediaItems, getPickerSessionStatus, getPickerSessionFromDb } from "../services/google-photos.ts";
+import { createPickerSession, getPickedPhotos, getPickerPreview, getPickerSessionStatus, getPickerSessionFromDb } from "../services/google-photos.ts";
 import { updatePickerSession } from "../db/helpers-firestore.ts";
 import { ingestFromGooglePhotos } from "../services/image-ingestion-v2.ts";
 
@@ -112,13 +112,16 @@ photos.get("/picker/:sessionId/media", async (c) => {
       });
     }
 
-    const mediaItems = await getAllMediaItems(accessToken, sessionId);
-    console.log("/photos/picker/:sessionId/media", "mediaItems", mediaItems);
+    const mediaItems = await getPickedPhotos(accessToken, sessionId);
+    // Picker thumbnails require the same OAuth header as originals, which <img> cannot send.
+    const previews = await Promise.all(mediaItems.slice(0, 12).map((item): Promise<string | null> => getPickerPreview(accessToken, item)));
 
+    c.header("Cache-Control", "private, no-store");
     return c.json({
       success: true,
       count: mediaItems.length,
       mediaItems,
+      previews,
     });
   } catch (error) {
     console.error("Failed to list media items:", error);
@@ -156,10 +159,10 @@ photos.post("/picker/:sessionId/ingest", async (c) => {
       );
     }
 
-    // Get media items
-    const mediaItems = await getAllMediaItems(accessToken, sessionId);
-    // Filter for images only
-    const images = mediaItems.filter((item) => item.type === "PHOTO");
+    const images = await getPickedPhotos(accessToken, sessionId);
+    if (images.length === 0) {
+      return c.json({ error: "No photos selected. Videos are not imported." }, 400);
+    }
 
     console.log(`📥 Starting ingestion of ${images.length} images from Google Photos`);
 
@@ -172,7 +175,7 @@ photos.post("/picker/:sessionId/ingest", async (c) => {
     // 2. The expire_time is reached (cleaned up by cleanupExpiredSessions)
 
     return c.json({
-      success: true,
+      success: results.failed === 0,
       total: images.length,
       ingested: results.ingested,
       skipped: results.skipped,

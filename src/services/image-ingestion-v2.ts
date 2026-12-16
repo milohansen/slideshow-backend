@@ -8,19 +8,28 @@ import { crypto } from "@std/crypto";
 import { encodeHex } from "@std/encoding/hex";
 import { ensureDir } from "@std/fs";
 import { join } from "@std/path";
-import { readdirSync, renameSync, statSync, unlinkSync } from "fs";
-import { mkdtemp, readFile, unlink, writeFile } from "fs/promises";
-import { tmpdir } from "os";
+import { createWriteStream, readdirSync, renameSync, statSync, unlinkSync } from "fs";
+import { readFile, rm } from "fs/promises";
+import { extname } from "node:path";
+import { pipeline } from "node:stream/promises";
 import { createSource, hasExistingSource } from "../db/helpers-firestore.ts";
-import { downloadMediaItem, type PickedMediaItem } from "./google-photos.ts";
+import { fetchMediaItem, type PickedMediaItem } from "./google-photos.ts";
 import { runJob } from "./jobs.ts";
-import { isGCSEnabled, uploadFile } from "./storage.ts";
+import { isGCSEnabled, uploadFile, uploadStream } from "./storage.ts";
 
 export type StagedImageInput = {
   localPath: string;
   origin: "upload" | "url" | "google_photos";
   userId?: string;
   externalId?: string; // Google Photos ID, URL, etc.
+};
+
+type PickerImageInput = {
+  readonly origin: "google_photos";
+  readonly externalId: string;
+  readonly filename: string;
+  readonly contentType: string;
+  readonly body: ReadableStream<Uint8Array>;
 };
 
 export type IngestionResult = {
@@ -44,42 +53,45 @@ async function calculateFileHash(filePath: string): Promise<string> {
  * This creates a source record and uploads to staging bucket
  * Returns immediately without processing
  */
-export async function stageImageForProcessing(input: StagedImageInput): Promise<IngestionResult> {
+export async function stageImageForProcessing(input: StagedImageInput | PickerImageInput): Promise<IngestionResult> {
   const sourceId = crypto.randomUUID();
 
   try {
-    // Calculate hash for optional duplicate detection
-    // Note: Full duplicate detection happens in processor after download
-    // const fileHash = await calculateFileHash(input.localPath);
-
-    // Upload to staging bucket
+    const ext = extname("localPath" in input ? input.localPath : input.filename);
     let stagingPath: string;
 
     if (isGCSEnabled()) {
-      const ext = input.localPath.substring(input.localPath.lastIndexOf("."));
       const gcsPath = `staging/${sourceId}${ext}`;
-      stagingPath = await uploadFile(input.localPath, gcsPath, "image/jpeg");
-      console.log(`  Uploaded to staging: ${stagingPath}`);
-
-      // Clean up local file after successful upload
-      try {
-        unlinkSync(input.localPath);
-      } catch {
-        // Ignore cleanup errors
+      if ("body" in input) {
+        // Cloud Run's temporary filesystem also counts against the instance memory limit.
+        stagingPath = await uploadStream(input.body, gcsPath, input.contentType);
+      } else {
+        stagingPath = await uploadFile(input.localPath, gcsPath, "image/jpeg");
+        await rm(input.localPath, { force: true }).catch((error: unknown): void => {
+          console.warn("Failed to remove temporary upload:", error);
+        });
       }
+      console.log(`  Uploaded to staging: ${stagingPath}`);
     } else {
-      // For local development, move to staging directory
       const stagingDir = "data/staging";
       await ensureDir(stagingDir);
-      const ext = input.localPath.substring(input.localPath.lastIndexOf("."));
       stagingPath = join(stagingDir, `${sourceId}${ext}`);
-      renameSync(input.localPath, stagingPath);
+      if ("body" in input) {
+        try {
+          await pipeline(input.body, createWriteStream(stagingPath));
+        } catch (error) {
+          await rm(stagingPath, { force: true });
+          throw error;
+        }
+      } else {
+        renameSync(input.localPath, stagingPath);
+      }
     }
 
     // Create source record with STAGED status
     await createSource({
       id: sourceId,
-      user_id: input.userId,
+      user_id: "userId" in input ? input.userId : undefined,
       blob_hash: undefined, // Will be set by processor
       origin: input.origin,
       external_id: input.externalId,
@@ -192,139 +204,58 @@ export async function cleanupStagingFiles(daysOld: number = 7): Promise<number> 
   return cleaned;
 }
 
-/**
- * Ingest images from Google Photos
- * Stages each image for processing
- */
+type ImportDetail = {
+  readonly id: string;
+  readonly status: "ingested" | "skipped" | "failed";
+  readonly message: string;
+};
+
+async function ingestPhoto(accessToken: string, image: PickedMediaItem): Promise<ImportDetail> {
+  const { id, mediaFile } = image;
+  try {
+    if (await hasExistingSource(id)) {
+      return { id, status: "skipped", message: "Image already exists (duplicate)" };
+    }
+
+    const response = await fetchMediaItem(accessToken, image);
+    if (!response.body) {
+      throw new Error("Google Photos returned an empty download");
+    }
+    const result = await stageImageForProcessing({
+      origin: "google_photos",
+      externalId: id,
+      filename: mediaFile.filename,
+      contentType: mediaFile.mimeType,
+      body: response.body,
+    });
+    if (result.status === "duplicate") {
+      return { id, status: "skipped", message: result.message || "Image already exists (duplicate)" };
+    }
+
+    await runJob(result.sourceId);
+    return { id, status: "ingested", message: `Source ${result.sourceId} staged for processing` };
+  } catch (error) {
+    console.error("Failed to ingest Google Photos image:", error);
+    return { id, status: "failed", message: error instanceof Error ? error.message : "Unknown error" };
+  }
+}
+
 export async function ingestFromGooglePhotos(
   accessToken: string,
-  images: PickedMediaItem[] // PickedMediaItem array from google-photos service
-): Promise<{ ingested: number; skipped: number; failed: number; details: Array<{ id: string; status: string; message?: string }> }> {
-  const tempDir = await mkdtemp(`${tmpdir()}/slideshow-backend`);
-  const tempFiles: string[] = [];
-
-  const details = await Promise.all(
-    images.map(async (image) => {
-      try {
-        const [exists, fileData] = await Promise.all([hasExistingSource(image.id), downloadMediaItem(accessToken, image.mediaFile.baseUrl)]);
-
-        if (exists) {
-          return {
-            id: image.id,
-            status: "skipped",
-            message: "Image already exists (duplicate)",
-          };
-        }
-
-        // Write to temporary file
-        const ext = image.mediaFile.filename.substring(image.mediaFile.filename.lastIndexOf("."));
-        const tempPath = `${tempDir}/${crypto.randomUUID()}${ext}`;
-        tempFiles.push(tempPath);
-
-        await writeFile(tempPath, fileData);
-
-        const result = await stageImageForProcessing({
-          localPath: tempPath, // Use Google Photos ID as identifier (will be resolved by processor)
-          origin: "google_photos",
-          externalId: image.id,
-          userId: undefined, // Set by upstream auth context
-        });
-
-        if (result.status === "staged") {
-          // Queueing for processing
-          runJob(result.sourceId).catch((err) => {
-            console.error(`Failed to trigger processing job for source ${result.sourceId}:`, err);
-          });
-
-          return {
-            id: image.id,
-            status: "ingested",
-            message: `Source ${result.sourceId} staged for processing`,
-          };
-        } else {
-          return {
-            id: image.id,
-            status: "skipped",
-            message: result.message || "Image already exists (duplicate)",
-          };
-        }
-      } catch (error) {
-        console.error(`Failed to ingest Google Photos image ${image.id}:`, error);
-        return {
-          id: image.id,
-          status: "failed",
-          message: error instanceof Error ? error.message : "Unknown error",
-        };
-      }
-    })
-  );
-
-  Promise.all(
-    tempFiles.map(async (filePath) => {
-      try {
-        await unlink(filePath);
-      } catch {
-        // Ignore cleanup errors
-      }
-    })
-  ).catch(() => {
-    // Ignore
-  });
-
-  const results = {
-    ingested: 0,
-    skipped: 0,
-    failed: 0,
-    details,
+  images: PickedMediaItem[]
+): Promise<{ ingested: number; skipped: number; failed: number; details: ImportDetail[] }> {
+  const pending = images.entries();
+  const details: ImportDetail[] = [];
+  const worker = async (): Promise<void> => {
+    for (const [index, image] of pending) {
+      details[index] = await ingestPhoto(accessToken, image);
+    }
   };
 
+  await Promise.all(Array.from({ length: Math.min(4, images.length) }, worker));
+  const results = { ingested: 0, skipped: 0, failed: 0, details };
   for (const detail of details) {
-    results[detail.status as "ingested" | "skipped" | "failed"]++;
+    results[detail.status]++;
   }
-
-  // const results = {
-  //   ingested: 0,
-  //   skipped: 0,
-  //   failed: 0,
-  //   details: [] as Array<{ id: string; status: string; message?: string }>,
-  // };
-
-  // for (const image of images) {
-  //   try {
-  //     // For Google Photos, we'll stage the image with the external ID
-  //     // The actual download and processing happens in the processor service
-  //     const result = await stageImageForProcessing({
-  //       localPath: image.id, // Use Google Photos ID as identifier (will be resolved by processor)
-  //       origin: "google_photos",
-  //       externalId: image.id,
-  //       userId: undefined, // Set by upstream auth context
-  //     });
-
-  //     if (result.status === "staged") {
-  //       results.ingested++;
-  //       results.details.push({
-  //         id: image.id,
-  //         status: "ingested",
-  //         message: `Source ${result.sourceId} staged for processing`,
-  //       });
-  //     } else {
-  //       results.skipped++;
-  //       results.details.push({
-  //         id: image.id,
-  //         status: "skipped",
-  //         message: result.message || "Image already exists (duplicate)",
-  //       });
-  //     }
-  //   } catch (error) {
-  //     results.failed++;
-  //     results.details.push({
-  //       id: image.id,
-  //       status: "failed",
-  //       message: error instanceof Error ? error.message : "Unknown error",
-  //     });
-  //     console.error(`Failed to ingest Google Photos image ${image.id}:`, error);
-  //   }
-  // }
-
   return results;
 }

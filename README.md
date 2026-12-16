@@ -16,6 +16,17 @@ A containerized backend service to ingest, process, and serve photos to ESPHome 
 - 🐳 **Docker Ready** - Containerized for easy deployment
 - ☁️ **Cloud Run Ready** - Optimized for Google Cloud Run deployment
 
+## Import from Google Photos
+
+Open **Google Photos** in the slideshow app and select photos in Google's
+picker. You can select a mix of photos and videos. Only photos count toward
+the selection, appear in the preview, or get imported.
+
+The backend fetches up to 12 thumbnails using your Google authorization.
+When you click **Import Selected Photos**, it skips existing photos before
+downloading originals and streams up to four at a time to staging storage.
+The processor handles staged photos separately.
+
 ## PhotoPainter with Home Assistant
 
 `GET /api/photopainter/daily.png` serves a private 480 x 800 PNG for a

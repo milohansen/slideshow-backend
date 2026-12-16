@@ -15,8 +15,10 @@ export type ProcessingBatch = {
   createdAt: string;
 };
 
-export async function runJob(targetId: string, config: JobQueueConfig = { projectId: process.env.GCP_PROJECT_ID, region: "northamerica-northeast1", jobName: "slideshow-processor" }) {
-  const client = new JobsClient();
+let client: JobsClient | undefined;
+
+export async function runJob(targetId: string, config: JobQueueConfig = { projectId: process.env.GCP_PROJECT_ID, region: "northamerica-northeast1", jobName: "slideshow-processor" }): Promise<void> {
+  client ??= new JobsClient();
   const jobPath = `projects/${config.projectId}/locations/${config.region}/jobs/${config.jobName}`;
   try {
     // Execute the job with batch information in environment variables

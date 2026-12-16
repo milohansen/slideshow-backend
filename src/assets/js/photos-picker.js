@@ -148,34 +148,50 @@ async function loadMediaItems() {
     if (data.count === 0) {
       const statusMsg = document.getElementById("status-message");
       statusMsg.className = "status-message";
-      statusMsg.textContent = "⚠️ No photos found in selection";
+      statusMsg.textContent = "No photos selected. Videos are skipped. Create a new session to select photos.";
+      document.getElementById("media-preview").style.display = "none";
       return;
     }
 
     const grid = document.getElementById("media-grid");
     const preview = document.getElementById("media-preview");
 
-    // Display first 12 items
-    const itemsToShow = data.mediaItems.slice(0, 12);
-    
-    const items = itemsToShow.map(item => {
-      return '<div class="media-item">' +
-        '<img src="' + item.mediaFile.baseUrl + '=w400-h400" alt="' + item.mediaFile.filename + '" />' +
-        '<div class="media-item-info">' +
-        '<div>' + item.mediaFile.filename + '</div>' +
-        '<div>' + item.mediaFile.mediaFileMetadata.width + ' × ' + item.mediaFile.mediaFileMetadata.height + '</div>' +
-        '</div></div>';
-    }).join("");
-    
-    grid.innerHTML = items;
+    grid.replaceChildren();
+    data.previews.forEach((url, index) => {
+      const { filename, mediaFileMetadata } = data.mediaItems[index].mediaFile;
+      const card = document.createElement("div");
+      card.className = "media-item";
+      if (url) {
+        const image = document.createElement("img");
+        image.src = url;
+        image.alt = filename;
+        card.append(image);
+      } else {
+        card.textContent = "Preview unavailable";
+      }
+      const info = document.createElement("div");
+      info.className = "media-item-info";
+      const name = document.createElement("div");
+      name.textContent = filename;
+      info.append(name, mediaFileMetadata.width + " × " + mediaFileMetadata.height);
+      card.append(info);
+      grid.append(card);
+    });
 
-    if (data.count > 12) {
-      grid.innerHTML += '<div style="grid-column: 1/-1; text-align: center; padding: 1rem; color: #666;">... and ' + (data.count - 12) + ' more photos</div>';
+    if (data.count > data.previews.length) {
+      const more = document.createElement("div");
+      more.style.cssText = "grid-column: 1/-1; text-align: center; padding: 1rem; color: #666;";
+      more.textContent = "... and " + (data.count - data.previews.length) + " more photos";
+      grid.append(more);
     }
 
+    document.getElementById("status-message").textContent = data.count + (data.count === 1 ? " photo" : " photos") + " ready to import.";
     preview.style.display = "block";
   } catch (error) {
     console.error("Failed to load media items:", error);
+    const statusMsg = document.getElementById("status-message");
+    statusMsg.className = "status-message error";
+    statusMsg.textContent = "Failed to load selected photos. Check status to retry.";
   }
 }
 
@@ -288,12 +304,18 @@ function setupIngestButton() {
         });
 
         if (!response.ok) {
-          throw new Error("Failed to ingest photos");
+          throw new Error("Import request returned HTTP " + response.status);
         }
 
         const data = await response.json();
 
         progressFill.style.width = "100%";
+        if (data.failed > 0) {
+          progressText.textContent = "Imported: " + data.ingested + ", skipped: " + data.skipped + ", failed: " + data.failed +
+            ". " + data.details.find(item => item.status === "failed").message;
+          ingestBtn.disabled = false;
+          return;
+        }
         progressText.textContent = "✅ Successfully imported " + data.ingested + " photos! (Skipped: " + data.skipped + ", Failed: " + data.failed + ")";
 
         // Redirect to images page after 2 seconds
